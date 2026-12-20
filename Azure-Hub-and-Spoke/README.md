@@ -3,7 +3,7 @@
 
 [![Terraform](https://img.shields.io/badge/Terraform-7B42BC?style=for-the-badge&logo=terraform&logoColor=white)](https://www.terraform.io/)
 [![Azure](https://img.shields.io/badge/Azure-Cloud-0078D4?style=for-the-badge&logo=microsoftazure&logoColor=white)](https://azure.microsoft.com/)
-[![OpenVPN](https://img.shields.io/badge/OpenVPN-Encrypted%20Access-FFB000?style=for-the-badge&logo=openvpn&logoColor=white)](https://openvpn.net/)
+[![NetBird](https://img.shields.io/badge/NetBird-Zero_Trust_Access-5A67D8?style=for-the-badge&logo=wireguard&logoColor=white)](https://netbird.io/)
 
 A Terraform-based Azure lab environment that demonstrates a secure hub-and-spoke networking design using a centralized Network Virtual Appliance (NVA), private spoke VNets, VNet peering, and User Defined Routes (UDRs).
 
@@ -14,7 +14,7 @@ This project provisions a multi-VNet Azure network where:
 - the Hub VNet hosts a publicly reachable NVA
 - spoke VNets are isolated and do not expose public IPs to application workloads
 - all inter-spoke traffic is forced through the NVA
-- clients connect to the network through an OpenVPN tunnel before reaching private workloads
+- clients connect to the network through NetBird before reaching private workloads
 
 This design is a common pattern for secure enterprise connectivity where public exposure is minimized and east-west traffic is tightly controlled.
 
@@ -31,10 +31,10 @@ The environment includes:
 
 ### Traffic flow
 
-- Client device connects into the NVA over OpenVPN
+- Client device connects to the NetBird network
 - NVA forwards traffic to Azure private networks
 - UDRs force traffic between spoke VNets to route through the NVA
-- Spoke virtual machines stay private and are accessed through the VPN tunnel
+- Spoke virtual machines stay private and are accessed through the NetBird network
 
 ### Key components
 
@@ -44,7 +44,7 @@ The environment includes:
 - VNet peering between hub and spokes
 - Route tables with UDRs
 - NVA VM with `ip_forwarding_enabled = true`
-- OpenVPN server running on the NVA
+- NetBird routing peer running on the NVA
 - Private Linux VMs inside each spoke VNet
 
 ## Why this setup matters
@@ -53,7 +53,7 @@ This architecture helps reduce public attack surface by ensuring that:
 
 - workloads in spoke VNets do not require public IPs
 - traffic is centralized through a single inspection and routing point
-- VPN-based access provides secured remote connectivity
+- NetBird-based access provides secured remote connectivity
 - route tables enforce the network policy rather than relying on default paths
 
 ## Prerequisites
@@ -63,7 +63,7 @@ Before deploying, make sure you have:
 - Terraform installed
 - Azure CLI installed and authenticated with `az login`
 - An Azure subscription with permission to create resources
-- OpenVPN Connect Client installed locally for testing
+- NetBird client installed locally and authenticated to the same NetBird account
 
 ## Deployment Steps
 
@@ -102,65 +102,46 @@ You should see the `nva_public_ip` value.
 ssh azureadmin@<NVA_PUBLIC_IP>
 ```
 
-### 5. Install OpenVPN on the NVA
+### 5. Create a NetBird setup key
 
-Run the following commands on the NVA:
+In the NetBird management console, create a reusable setup key for the NVA peer. Assign a clearly identified group if you intend to apply access policies or routes through it.
 
-```bash
-curl -O https://raw.githubusercontent.com/angristan/openvpn-install/master/openvpn-install.sh
-chmod +x openvpn-install.sh
-sudo ./openvpn-install.sh install
-```
-
-When prompted:
-
-- accept the default UDP port `1194`
-- choose a client name for the generated configuration profile
-
-### 6. Push the Azure routes to VPN clients
-
-Add the spoke network routes to the OpenVPN server configuration:
+Pass the setup key to Terraform:
 
 ```bash
-echo 'push "route 10.1.0.0 255.255.0.0"' | sudo tee -a /etc/openvpn/server/server.conf
-echo 'push "route 10.2.0.0 255.255.0.0"' | sudo tee -a /etc/openvpn/server/server.conf
-sudo systemctl restart openvpn-server@server.service
+terraform apply -var='netbird_setup_key=<SETUP_KEY>'
 ```
 
-### 7. Allow forwarding through the NVA firewall
+Terraform installs NetBird and registers `vm-netbird-router` automatically. The key is marked as sensitive, but it will still be present in Terraform state and VM custom-data metadata.
 
-This step is essential. Without it, forwarded traffic from the VPN subnet to Azure networks will be blocked.
+### 6. Configure NetBird routes
 
-Run the following commands on the NVA:
+In the NetBird management console:
+
+1. Confirm that `vm-netbird-router` appears as a connected routing peer.
+2. Add a routing peer route for `10.1.0.0/16`.
+3. Add a routing peer route for `10.2.0.0/16`.
+4. Add each route to the appropriate NetBird peer or user group.
+5. Enable masquerading for the route only if NetBird needs source NAT for the Azure networks.
+
+The Azure route tables route spoke-to-spoke traffic through the NVA. NetBird route configuration controls whether remote NetBird peers can reach those networks.
+
+### 7. Verify forwarding
+
+Connect by SSH to the NVA and confirm that:
 
 ```bash
-# Allow traffic from the VPN tunnel to Azure networks
-sudo iptables -I FORWARD -i tun0 -j ACCEPT
-
-# Allow return traffic back into the VPN tunnel
-sudo iptables -I FORWARD -o tun0 -j ACCEPT
-
-# Masquerade VPN traffic so Azure accepts the forwarded replies
-sudo iptables -t nat -I POSTROUTING -s 10.8.0.0/24 -j MASQUERADE
+sudo netbird status
+sudo sysctl net.ipv4.ip_forward
 ```
 
-> Note: The VPN subnet in this design is commonly `10.8.0.0/24`, which is what the OpenVPN server uses by default.
+The NetBird status should show the peer as connected, and IP forwarding must return `net.ipv4.ip_forward = 1`.
 
-### 8. Retrieve the VPN client configuration
+### 8. Connect a NetBird client
 
-On the NVA, print the generated client profile:
+Install and authenticate the NetBird client on your local machine using the same NetBird account or tenant.
 
-```bash
-cat ~/client.ovpn
-```
-
-Copy the full contents and save them locally as `azure-hub.ovpn`.
-
-### 9. Connect to the VPN
-
-Import `azure-hub.ovpn` into the OpenVPN client and connect.
-
-Once the tunnel is active, test access to a spoke VM using its private IP address.
+Once the client is connected, test access to a spoke VM using its private IP address.
 
 ## Testing Connectivity
 
@@ -185,7 +166,7 @@ After completing the setup:
 
 - This is a lab-style environment and uses test credentials for simplicity.
 - In a production design, credentials, firewall rules, and access policies should be hardened.
-- OpenVPN server configuration and `iptables` rules may need to be persisted across reboots using a proper Linux service or startup script.
+- NetBird setup keys and routing-peer configuration must be managed and rotated securely.
 - The NVA should be treated as a critical security boundary and monitored carefully.
 
 ## Security Warning
@@ -204,7 +185,7 @@ This project is intended for educational and lab use.
 
 ## Repository Purpose
 
-This repository demonstrates how to provision and validate a secure Azure networking topology using Terraform and OpenVPN, with private spoke networks, forced routing, and centralized access control.
+This repository demonstrates how to provision and validate a secure Azure networking topology using Terraform and NetBird, with private spoke networks, forced routing, and centralized access control.
 
 
 ```

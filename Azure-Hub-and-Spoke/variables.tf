@@ -1,13 +1,13 @@
 variable "resource_group_name" {
   description = "The name of the resource group holding the multi-vnet project"
   type        = string
-  default     = "rg-multivnet-core"
+  default     = "rg-observability-hub-spoke"
 }
 
 variable "location" {
   description = "The Azure region where resources will be deployed"
   type        = string
-  default     = "spaincentral" 
+  default     = "spaincentral"
 }
 
 variable "vnet_a_address_space" {
@@ -45,4 +45,16 @@ variable "subnet_hub_prefix" {
   description = "Address prefix for the Hub Subnet"
   type        = list(string)
   default     = ["10.0.1.0/24"]
+}
+
+variable "netbird_setup_key" {
+  description = "NetBird setup key used to register the routing peer"
+  type        = string
+  sensitive   = true
+  default     = ""
+
+  validation {
+    condition     = length(trimspace(var.netbird_setup_key)) == 0 || length(trimspace(var.netbird_setup_key)) >= 32
+    error_message = "netbird_setup_key must be empty or a valid setup key of at least 32 characters."
+  }
 }
